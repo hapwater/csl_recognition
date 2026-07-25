@@ -75,7 +75,7 @@
 | 验证摄像头 | `python test_mediapipe_webcam.py` | 按 ESC 退出 |
 | 采集手势 | `python collect_data.py --class_name "你好" --num_sequences 30` | 每个词至少 30 组 |
 | 训练 CNN 模型 | `python train_model.py --model cnn` | 🔵 ESP32 兼容 |
-| 训练 GRU 模型 | `python train_model.py --model gru` | PC 端演示用 |
+| 训练 GRU 模型 | `python train_model.py --model gru` | 废案（量化后模型过大，与ESP32不适配） |
 | 导出模型到固件 | `python scripts/copy_model_to_firmware.py --validate` | 一键量化+复制 |
 | 视频批量提取 | `python extract_landmarks_dataset.py --video_dir data/national_csl` | 批量处理数据集 |
 | PC 端实时演示 | `python demo_gru_webcam.py --mode trigger` | 不连 ESP32 时测试 |
