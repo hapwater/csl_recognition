@@ -36,7 +36,7 @@ FrameProcessor::FrameProcessor()
     , _frameCount(0)
     , _currentFps(0.0f)
     , _hasResult(false)
-    , _frameSkip(2)           // 每 3 帧处理 1 帧
+    , _frameSkip(0)           // 处理每一帧
     , _frameSkipCounter(0)
 {
     memset(_buffer, 0, sizeof(_buffer));
@@ -47,16 +47,24 @@ bool FrameProcessor::begin() {
     // ── 初始化 JPEG 解码器 ──
     TJpgDec.setCallback(tjpeg_callback);
     TJpgDec.setSwapBytes(true);   // RGB565 字节序
+    TJpgDec.setJpgScale(JPEG_SCALE);  // 1/2 resolution to save memory
 
-    // ── 分配解码帧缓冲 (PSRAM 优先) ──
-    size_t frameSize = CAM_WIDTH * CAM_HEIGHT * sizeof(uint16_t);
-    _decodedFrame = (uint16_t*)ps_calloc(1, frameSize);
+    // ── 分配解码帧缓冲 ──
+    // TJpgDec MCU blocks may write beyond nominal dimensions — add padding
+    int paddedW = CAM_WIDTH + 16;
+    int paddedH = CAM_HEIGHT + 16;
+    size_t frameSize = paddedW * paddedH * sizeof(uint16_t);
+    _decodedFrame = (uint16_t*)heap_caps_malloc(frameSize, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
     if (!_decodedFrame) {
-        Serial.printf("[FProc] 解码缓冲分配失败 (%zu KB)\n", frameSize / 1024);
+        _decodedFrame = (uint16_t*)malloc(frameSize);
+    }
+    if (!_decodedFrame) {
+        Serial.printf("[FProc] 解码缓冲分配失败 (%zu KB), free heap=%d KB\n",
+                      frameSize / 1024, ESP.getFreeHeap() / 1024);
         return false;
     }
-    Serial.printf("[FProc] 解码缓冲: %dx%d (%zu KB)\n",
-                  CAM_WIDTH, CAM_HEIGHT, frameSize / 1024);
+    Serial.printf("[FProc] 解码缓冲: %dx%d padded (%zu KB)\n",
+                  paddedW, paddedH, frameSize / 1024);
 
     // ── 初始化推理引擎 ──
     if (!_inference.begin()) {
@@ -110,13 +118,18 @@ void FrameProcessor::processFrame(const uint8_t* jpegData, size_t jpegLen) {
 //  JPEG 解码
 // ═════════════════════════════════════════════════════════════
 bool FrameProcessor::decodeJpeg(const uint8_t* jpegData, size_t jpegLen) {
-    // 获取 JPEG 尺寸
+    // 获取 JPEG 原始尺寸
     uint16_t w, h;
-    // TJpgDec 返回 0=成功, 非0=失败
     if (TJpgDec.getJpgSize(&w, &h, const_cast<uint8_t*>(jpegData), jpegLen) != 0) {
-        Serial.println("[FProc] 获取 JPEG 尺寸失败");
+        Serial.printf("[FProc] JPEG fail: %zuB, magic: %02X%02X %02X%02X %02X%02X\n",
+            jpegLen, jpegData[0], jpegData[1], jpegData[2], jpegData[3],
+            jpegData[4], jpegData[5]);
         return false;
     }
+
+    // 应用 scale factor — 解码输出尺寸是原始/jpegScale
+    w /= JPEG_SCALE;
+    h /= JPEG_SCALE;
 
     // 设置全局指针供回调使用
     s_decodeOutput = _decodedFrame;
@@ -125,10 +138,12 @@ bool FrameProcessor::decodeJpeg(const uint8_t* jpegData, size_t jpegLen) {
     _decodedWidth = w;
     _decodedHeight = h;
 
-    // 清空解码缓冲
-    memset(_decodedFrame, 0, w * h * sizeof(uint16_t));
+    // 清空解码缓冲（使用 padded 尺寸，确保 MCU 边界不会读到脏数据）
+    int paddedW = CAM_WIDTH + 16;
+    int paddedH = CAM_HEIGHT + 16;
+    memset(_decodedFrame, 0, paddedW * paddedH * sizeof(uint16_t));
 
-    // 解码（1:1 缩放，绘制到 (0,0)）
+    // 解码（应用 scale，绘制到 (0,0)）
     if (TJpgDec.drawJpg(0, 0, const_cast<uint8_t*>(jpegData), jpegLen) != 0) {
         Serial.println("[FProc] JPEG 解码失败");
         return false;

@@ -12,14 +12,29 @@
 #include "tensorflow/lite/schema/schema_generated.h"
 #include "tensorflow/lite/version.h"
 
+// ── 自定义 ErrorReporter：输出到串口而不是调用 abort() ──────
+#include "tensorflow/lite/core/api/error_reporter.h"
+
+class SerialErrorReporter : public tflite::ErrorReporter {
+public:
+    int Report(const char* format, va_list args) override {
+        char buf[256];
+        int n = vsnprintf(buf, sizeof(buf), format, args);
+        Serial.print("[TFLite] ");
+        Serial.println(buf);
+        return n;
+    }
+};
+
 // ── TFLite Micro 内部实现（PIMPL 模式隐藏细节） ─────────────
+// 全局张量内存池：避免堆分配导致的对齐问题
+__attribute__((aligned(16))) static uint8_t g_tensorArena[TENSOR_ARENA_SIZE];
+
 struct InferenceEngine::Impl {
+    SerialErrorReporter errorReporter;
     tflite::AllOpsResolver resolver;
     const tflite::Model* model = nullptr;
     tflite::MicroInterpreter* interpreter = nullptr;
-
-    // 张量内存池（置于 PSRAM，如果可用）
-    __attribute__((aligned(16))) uint8_t tensorArena[TENSOR_ARENA_SIZE];
 
     ~Impl() {
         if (interpreter) {
@@ -42,13 +57,16 @@ InferenceEngine::InferenceEngine()
 }
 
 bool InferenceEngine::begin() {
+    Serial.printf("[Infer] Step 1: allocating Impl (free heap=%d KB)...\n", ESP.getFreeHeap()/1024);
     _impl = new Impl();
     if (!_impl) {
         Serial.println("[Infer] 内存分配失败");
         return false;
     }
+    Serial.println("[Infer] Step 2: Impl OK");
 
     // 加载模型
+    Serial.println("[Infer] Step 3: loading model...");
     _impl->model = tflite::GetModel(g_model_data);
     if (_impl->model->version() != TFLITE_SCHEMA_VERSION) {
         Serial.printf("[Infer] 模型版本不匹配 (schema %d, 预期 %d)\n",
@@ -57,11 +75,15 @@ bool InferenceEngine::begin() {
     }
 
     // 创建解释器
+    Serial.println("[Infer] Step 4: creating interpreter...");
     _impl->interpreter = new tflite::MicroInterpreter(
         _impl->model,
         _impl->resolver,
-        _impl->tensorArena,
-        TENSOR_ARENA_SIZE
+        g_tensorArena,
+        TENSOR_ARENA_SIZE,
+        &_impl->errorReporter,
+        nullptr,
+        nullptr
     );
 
     if (!_impl->interpreter) {
@@ -70,6 +92,7 @@ bool InferenceEngine::begin() {
     }
 
     // 分配张量
+    Serial.println("[Infer] Step 5: allocating tensors...");
     TfLiteStatus status = _impl->interpreter->AllocateTensors();
     if (status != kTfLiteOk) {
         Serial.println("[Infer] 张量分配失败");
@@ -86,16 +109,22 @@ bool InferenceEngine::begin() {
     _outputScale = output->params.scale;
     _outputZeroPoint = output->params.zero_point;
 
-    // 验证输入形状
-    if (input->dims->size != 2 ||        // [1, 1890]
-        input->dims->data[1] != INPUT_FLAT_SIZE) {
-        Serial.printf("[Infer] 输入形状不匹配: 期望 [1,%d], 实际 [",
-                      INPUT_FLAT_SIZE);
-        for (int i = 0; i < input->dims->size; i++) {
-            Serial.printf("%d ", input->dims->data[i]);
+    // 验证输入形状 — 支持 [1, 1890] 或 [1, 30, 63]
+    {
+        int totalElements = 1;
+        for (int i = 1; i < input->dims->size; i++) {
+            totalElements *= input->dims->data[i];
         }
-        Serial.println("]");
-        return false;
+        if (input->dims->size < 2 || input->dims->data[0] != 1 ||
+            totalElements != INPUT_FLAT_SIZE) {
+            Serial.printf("[Infer] 输入形状不匹配: 期望 %d 元素 (batch=1), 实际 [",
+                          INPUT_FLAT_SIZE);
+            for (int i = 0; i < input->dims->size; i++) {
+                Serial.printf("%d ", input->dims->data[i]);
+            }
+            Serial.println("]");
+            return false;
+        }
     }
 
     // 验证输出形状

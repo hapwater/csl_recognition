@@ -62,7 +62,7 @@ void MqttManager::disconnect() {
     Serial.println("[MQTT] 已断开");
 }
 
-bool MqttManager::isConnected() const {
+bool MqttManager::isConnected() {
     return _connected && _client.connected();
 }
 
@@ -110,7 +110,7 @@ void MqttManager::setCallback(MqttCallback cb) {
     _userCallback = cb;
 }
 
-String MqttManager::getLastError() const {
+String MqttManager::getLastError() {
     switch (_client.state()) {
         case MQTT_CONNECTED:         return "Connected";
         case MQTT_CONNECT_BAD_PROTOCOL: return "Bad protocol";

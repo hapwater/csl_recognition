@@ -74,8 +74,8 @@ static bool initCamera() {
         s->set_quality(s, CAMERA_JPEG_QUALITY);
         s->set_framesize(s, CAMERA_FRAME_SIZE);
 
-        Serial.printf("[CAM] %dx%d, quality=%d, mirror=%d, flip=%d\n",
-                      s->status.width, s->status.height,
+        Serial.printf("[CAM] framesize=%d, quality=%d, mirror=%d, flip=%d\n",
+                      CAMERA_FRAME_SIZE,
                       CAMERA_JPEG_QUALITY,
                       PREPROCESS_MIRROR, PREPROCESS_FLIP);
     }
@@ -83,64 +83,33 @@ static bool initCamera() {
 }
 
 // ═════════════════════════════════════════════════════════════
-//  帧采集（线程安全）
+//  帧采集
 // ═════════════════════════════════════════════════════════════
-// 返回的 fb 使用完后必须调用 freeFrame() 释放
-struct CapturedFrame {
-    uint8_t* data;
-    size_t len;
-};
+static camera_fb_t* g_fb = nullptr;
 
-static CapturedFrame captureFrame() {
-    camera_fb_t* fb = esp_camera_fb_get();
-    if (!fb) {
-        return {nullptr, 0};
+static camera_fb_t* captureFrame() {
+    if (g_fb) {
+        esp_camera_fb_return(g_fb);
+        g_fb = nullptr;
     }
-
-    CapturedFrame frame = {fb->buf, fb->len};
-
-#if PREPROCESS_GRAYSCALE
-    // 灰度转换：将 JPEG 解码后转灰度再重新编码（简化版：直接调整传感器）
-    // 传感器级别的灰度由 s->set_special_effect(s, 2) 实现
-#endif
-
-    return frame;
-}
-
-static void freeFrame(CapturedFrame& frame) {
-    if (frame.data) {
-        esp_camera_fb_return((camera_fb_t*)frame.data);
-        frame.data = nullptr;
-        frame.len = 0;
-    }
+    g_fb = esp_camera_fb_get();
+    return g_fb;
 }
 
 // ═════════════════════════════════════════════════════════════
-//  MJPEG 流处理器
+//  单帧 JPEG 端点 — 每次请求返回当前摄像头画面
 // ═════════════════════════════════════════════════════════════
 void handleStream(AsyncWebServerRequest* request) {
-    auto* response = request->beginResponseStream(
-        "multipart/x-mixed-replace; boundary=frame"
-    );
-    response->addHeader("Access-Control-Allow-Origin", "*");
-    response->addHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-    response->addHeader("Pragma", "no-cache");
-    response->setCode(200);
-
-    while (request->client()->connected()) {
-        CapturedFrame frame = captureFrame();
-        if (frame.data) {
-            response->printf("--frame\r\n"
-                             "Content-Type: image/jpeg\r\n"
-                             "Content-Length: %zu\r\n\r\n",
-                             frame.len);
-            response->write(frame.data, frame.len);
-            freeFrame(frame);
-        }
-        delay(1000 / 30);  // 目标 ~30fps
+    camera_fb_t* fb = esp_camera_fb_get();
+    if (!fb || !fb->buf) {
+        Serial.println("[HTTP] No frame");
+        request->send(503, "text/plain", "No frame");
+        return;
     }
 
-    request->send(response);
+    // Direct send — AsyncWebServer v3.6 copies data internally
+    request->send(200, "image/jpeg", fb->buf, fb->len);
+    esp_camera_fb_return(fb);
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -221,7 +190,7 @@ void setup() {
     connectWiFi();
 
     server.on("/", handleRoot);
-    server.on("/stream", HTTP_GET, handleStream);
+    server.on("/stream", handleStream);
     server.begin();
 
     Serial.printf("[HTTP] http://%s/stream\n",

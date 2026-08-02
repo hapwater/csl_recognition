@@ -26,7 +26,7 @@ public:
     void disconnect();
 
     // 是否已连接
-    bool isConnected() const;
+    bool isConnected();
 
     // 循环处理 MQTT 消息（应在主 loop 中定期调用）
     void loop();
@@ -44,7 +44,7 @@ public:
     void setCallback(MqttCallback cb);
 
     // 获取最后错误信息
-    String getLastError() const;
+    String getLastError();
 
 private:
     PubSubClient _client;

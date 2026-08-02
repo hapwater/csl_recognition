@@ -6,8 +6,8 @@ WiFiManager::WiFiManager()
     : _connectStartTime(0)
     , _connected(false)
 {
-    WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
+    // Don't call WiFi functions here — global objects are constructed
+    // before setup(), when WiFi stack is not ready yet.
 }
 
 bool WiFiManager::connect() {
@@ -18,6 +18,9 @@ bool WiFiManager::connect(const char* ssid, const char* password) {
     if (_connected && WiFi.isConnected()) {
         return true;
     }
+
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
 
     Serial.printf("[WiFi] 正在连接 %s ...\n", ssid);
     WiFi.begin(ssid, password);
