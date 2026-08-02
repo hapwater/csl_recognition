@@ -35,3 +35,8 @@ train_data/
 # OS junk
 .DS_Store
 Thumbs.db
+
+# Local environment and secrets
+.venv/
+.env
+**/.env
